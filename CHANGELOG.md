@@ -4,6 +4,8 @@ All notable changes to Sooth. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+- CI hygiene: remove the orphaned Claude worktree gitlink, ignore local worktrees, and use Node 24-compatible checkout/setup-python v7 actions (runner >= 2.327.1; Docker-authenticated checkout jobs require >= 2.329.0).
+
 - Retain short factual-looking statements and include skipped passages in JSON coverage.
 - Prevent decimal/separator collisions, validate thresholds and judge responses, and restrict
   evidence to offered IDs; conservatively review compound PASS with incomplete single-span evidence.

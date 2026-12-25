@@ -144,6 +144,8 @@ sooth --source policy.md --text draft.md --format plain
 
 ## Use it as a CI quality gate
 
+For the unreleased action version, use an up-to-date GitHub Actions runner (at least 2.327.1 for Node 24 actions). GitHub-hosted runners are recommended.
+
 ```yaml
 - name: Verify AI output
   uses: naufalhilmiaji/sooth@v0.4.0
