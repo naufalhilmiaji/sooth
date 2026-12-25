@@ -7,6 +7,7 @@
 set -uo pipefail
 
 workdir="${RUNNER_TEMP:-/tmp}"
+workdir=$(mktemp -d "$workdir/sooth-XXXXXX") || exit 3
 report_md="$workdir/sooth-report.md"
 report_jsonl="$workdir/sooth-report.jsonl"
 : > "$report_jsonl"
@@ -25,6 +26,10 @@ fi
 
 sooth "${args[@]}"
 status=$?
+if [ "$status" -gt 2 ] || [ ! -s "$report_md" ] || [ ! -s "$report_jsonl" ]; then
+  echo "::error::sooth verification did not complete (exit $status)"
+  exit 3
+fi
 
 if [ -f "$report_md" ]; then
   cat "$report_md"

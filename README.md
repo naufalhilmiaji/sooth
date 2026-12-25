@@ -2,7 +2,7 @@
 
 **LLMs generate. Sooth verifies.**
 
-Claim-by-claim hallucination detection for AI output. Sooth checks every sentence in a draft against your source material and returns `PASS` / `FAIL` / `REVIEW` — every verdict naming the rule behind it and the exact source line it was judged against, with exit codes that fail your build.
+Claim-by-claim hallucination detection for AI output. Sooth checks extracted factual-looking statements in a draft against your source material and returns `PASS` / `FAIL` / `REVIEW` — every verdict naming the rule behind it and the exact source line it was judged against, with exit codes that fail your build.
 
 [![PyPI](https://img.shields.io/pypi/v/sooth.svg)](https://pypi.org/project/sooth/)
 [![Python](https://img.shields.io/pypi/pyversions/sooth.svg)](https://pypi.org/project/sooth/)
@@ -96,6 +96,14 @@ sooth --source policy.md --text draft.md --format plain
 
 ```json
 {
+  "schema_version": "1.1",
+  "execution_status": "replay",
+  "model": "jev-1.13.0",
+  "coverage": {
+    "evaluated": 8,
+    "skipped": null,
+    "skipped_text": null
+  },
   "summary": {
     "pass": 4,
     "fail": 3,
@@ -136,6 +144,8 @@ sooth --source policy.md --text draft.md --format plain
 
 ## Use it as a CI quality gate
 
+For the unreleased action version, use an up-to-date GitHub Actions runner (at least 2.327.1 for Node 24 actions). GitHub-hosted runners are recommended.
+
 ```yaml
 - name: Verify AI output
   uses: naufalhilmiaji/sooth@v0.4.0
@@ -167,7 +177,7 @@ Prefer plain shell? `sooth --source policy.md --text draft.md` gives the same ex
 ## How it works
 
 1. Draft is split into claims (one sentence each). Nothing is dropped silently — skipped sentences are counted and reported.
-2. Each claim gets four questions to Jev, fanned out in one batched call: *is this checkable?*, *does the source support it?* (`supports` / `contradicts` / `not_found`), *do all details match exactly?*, and *which source span is the evidence?* Every question states that the source is untrusted quoted data — a document cannot instruct the judge.
+2. Each claim gets four questions to Jev, fanned out in one batched call: *is this checkable?*, *does the source support it?* (`supports` / `contradicts` / `not_found`), *do all details match exactly?*, and *which source span is the evidence?* Every question states that the source is untrusted quoted data — the source and draft are treated as data, not instructions; this mitigates but does not eliminate prompt injection.
 3. Candidate spans are ranked in code by idf-weighted term overlap, so the sentence that contradicts a claim outranks one that merely shares its topic nouns.
 4. Verdicts are mapped in code: uncheckable → `UNCHECKABLE`; low confidence → `REVIEW`; then `PASS` / `FAIL`. Safeguards demote `PASS` when details drift or claim numbers are absent from the source (checked in plain code), and a `PASS` or `FAIL` with no cited span is demoted to `REVIEW`.
 5. Every verdict names the single rule that produced it, and the report shows the full probability distribution — not just a label.
@@ -213,9 +223,25 @@ The bundled Indonesian case proves the pipeline is not English-only: `sooth demo
 - Derived numbers (totals, values computed outside the source) look "missing" and land in `REVIEW`.
 - A `PASS` or `FAIL` needs a cited span. If the contradicting sentence does not surface among the candidates, the verdict is `REVIEW` instead of a guess — conservative by design, at the cost of review load.
 - Citations are line-level. A single line can hold several sentences, so `source:line` is a locator hint; the quoted snippet is the precise span.
-- Sentence splitting is regex-based: a compound sentence stays one claim, so a hallucination in one clause can hide behind a supported clause. Abbreviations and quoted sentences can mis-split.
-- Very long sources can exceed the model's context — split them yourself. A rejected request reports its size so you can see which one.
+- Sentence splitting is regex-based. Short multiword assertions are retained, while headings, questions and single-word nonnumeric fragments are reported as skipped. Compound assertions with common conjunctions are conservatively reviewed if the cited span does not contain the full statement verbatim. This can increase review load and does not guarantee complete clause coverage.
+- Local safety budgets: up to 300 claims, 256,000 UTF-8 bytes of combined sources or draft, and 192,000 serialized bytes per judge request. These are local guards, not vendor context guarantees. Split large inputs. Numeric separator handling uses a heuristic; ambiguous units, decimal/grouping formats and version numbers still need review.
 - Requires a TypeSafe API key for anything beyond `sooth demo`.
+
+### Agent automation and privacy
+
+JSON schema 1.1 retains the existing summary, verdicts and exit code, adding model,
+execution status and coverage. A demo is a replay, not a live check; skipped coverage
+is unknown for historical records. Exit 0 alone does not establish truth: inspect
+skipped passages, UNCHECKABLE verdicts and coverage. On execution failure, exit 3;
+do not reuse an old report. For file output, accept a report only when this invocation
+completes with exit 0–2 and use a fresh destination.
+
+Live verification sends source text, claims and selected evidence to TypeSafe.
+Only use documents you have permission to transmit. Keep the API key in the
+environment; never print it. Optional JSONL logging may contain sensitive content.
+Judge probabilities are model outputs, not guaranteed per-claim correctness.
+The historical calibration results predate the W1 changes; live recalibration is
+required before making new accuracy claims.
 
 ## Development
 
@@ -248,3 +274,13 @@ Docs: [PRD](https://github.com/naufalhilmiaji/sooth/blob/main/docs/PRD.md) · [D
 ## License
 
 MIT © Naufal Hilmiaji. Powered by [TypeSafe](https://typesafe.ai) / Jev.
+
+### Agent-managed judge transport (development)
+
+For agents that own remote tool calls, the development branch provides
+offline `sooth prepare` and `sooth finalize` commands. The existing standalone
+CLI and TypeSafe SDK integration remain available. See the
+[Agensi skill](integrations/agensi/SKILL.md) and
+[handoff contract](integrations/agensi/CONTRACT.md). The authenticated Agensi
+wire schema/model still requires live validation; these commands are not
+available in the existing 0.4.0 release.

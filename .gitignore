@@ -8,3 +8,6 @@ dist/
 .env
 decisions.jsonl
 .DS_Store
+
+# Local AI coding worktrees (never track nested Git repositories)
+/.claude/worktrees/

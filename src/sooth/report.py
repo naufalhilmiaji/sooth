@@ -108,6 +108,7 @@ def verdict_to_dict(v: Verdict) -> dict:
         "confidence": v.confidence,
         "details_p": v.details_p,
         "missing_numbers": list(v.missing_numbers),
+        **({"compound_evidence": True} if v.compound_evidence else {}),
         "evidence": (
             {
                 "id": v.evidence_id,
@@ -121,10 +122,19 @@ def verdict_to_dict(v: Verdict) -> dict:
     }
 
 
-def render_json(verdicts: list[Verdict], threshold: float) -> str:
+def render_json(verdicts: list[Verdict], threshold: float, *, model: str | None = None,
+                skipped: list[str] | None = None, replay: bool = False) -> str:
     """Machine-readable report: summary counts, per-claim verdicts, and the exit code to expect."""
     t = counts(verdicts)
     payload = {
+        "schema_version": "1.1",
+        "execution_status": "replay" if replay else "completed",
+        "model": model,
+        "coverage": {
+            "evaluated": len(verdicts),
+            "skipped": len(skipped) if skipped is not None else None,
+            "skipped_text": skipped,
+        },
         "summary": {
             "pass": t[PASS],
             "fail": t[FAIL],
@@ -135,7 +145,7 @@ def render_json(verdicts: list[Verdict], threshold: float) -> str:
         "exit_code": exit_code(verdicts),
         "verdicts": [verdict_to_dict(v) for v in verdicts],
     }
-    return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
 def log_record(result: VerifyResult, threshold: float, sources: list[str], draft: str) -> dict:
@@ -166,6 +176,7 @@ def verdicts_from_record(record: dict) -> list[Verdict]:
             confidence=r.get("confidence"),
             details_p=r.get("details_p"),
             missing_numbers=tuple(r.get("missing_numbers") or ()),
+            compound_evidence=r.get("compound_evidence", False),
             evidence_id=ev.get("id") if ev else None,
             evidence_text=ev.get("text") if ev else None,
             evidence_line=ev.get("line") if ev else None,
