@@ -18,7 +18,13 @@ from sooth.report import (
     render_plain,
     verdicts_from_record,
 )
-from sooth.verify import DEFAULT_THRESHOLD, MAX_SOURCE_BYTES, VerifyError, validate_threshold, verify_claims
+from sooth.verify import (
+    DEFAULT_THRESHOLD,
+    MAX_SOURCE_BYTES,
+    VerifyError,
+    validate_threshold,
+    verify_claims,
+)
 
 # Bundled recorded runs for `sooth demo` — no API key needed. Keys are --case values.
 DEMO_CASES = {

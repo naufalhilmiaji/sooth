@@ -605,13 +605,17 @@ def test_w1_claims_in_state_not_instructions():
 
 def test_w1_mocked_sdk_response_validation_and_evidence():
     from types import SimpleNamespace
+    from typing import ClassVar
     from unittest.mock import patch
-    from sooth.verify import verify_claims, MODEL
+
+    from sooth.verify import MODEL, verify_claims
     c = Claim("c1", "The database supports daily backups.", 1)
     source = "\n".join(["The database supports daily backups."] * 7)
     class Client:
         evidence = "s1"
-        probabilities = {"supports": 0.9, "contradicts": 0.05, "not_found": 0.05}
+        probabilities: ClassVar[dict[str, float]] = {
+            "supports": 0.9, "contradicts": 0.05, "not_found": 0.05
+        }
         failure = False
         def __init__(self, **kwargs):
             assert kwargs["model"] == MODEL
