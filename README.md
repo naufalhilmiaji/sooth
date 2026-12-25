@@ -274,3 +274,13 @@ Docs: [PRD](https://github.com/naufalhilmiaji/sooth/blob/main/docs/PRD.md) · [D
 ## License
 
 MIT © Naufal Hilmiaji. Powered by [TypeSafe](https://typesafe.ai) / Jev.
+
+### Agent-managed judge transport (development)
+
+For agents that own remote tool calls, the development branch provides
+offline `sooth prepare` and `sooth finalize` commands. The existing standalone
+CLI and TypeSafe SDK integration remain available. See the
+[Agensi skill](integrations/agensi/SKILL.md) and
+[handoff contract](integrations/agensi/CONTRACT.md). The authenticated Agensi
+wire schema/model still requires live validation; these commands are not
+available in the existing 0.4.0 release.

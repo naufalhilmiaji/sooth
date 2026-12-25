@@ -1,10 +1,9 @@
-"""Build Jev questions, call the API, map answers to verdicts. Mapping is pure."""
+"""Pure verification engine, with a backward-compatible direct transport entry point."""
 
 from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
@@ -359,9 +358,18 @@ def build_questions(claims: list[Claim], cands: dict[str, list[Segment]] | None 
     return questions
 
 
-def verify_claims(claims: list[Claim], sources: list[tuple[str, str]],
-                  threshold: float = DEFAULT_THRESHOLD) -> VerifyResult:
-    """Batch claims through Jev and return verdicts. The only network entry point."""
+@dataclass(frozen=True)
+class PreparedVerification:
+    claims: list[Claim]
+    sources: list[tuple[str, str]]
+    threshold: float
+    batches: list[dict]
+    candidates: dict[str, list[Segment]]
+
+
+def prepare_verification(claims: list[Claim], sources: list[tuple[str, str]],
+                         threshold: float = DEFAULT_THRESHOLD) -> PreparedVerification:
+    """Build all requests and enforce budgets before any transport runs."""
     validate_threshold(threshold)
     if not claims or len(claims) > MAX_CLAIMS:
         raise VerifyError(f"expected 1 to {MAX_CLAIMS} claims")
@@ -372,66 +380,76 @@ def verify_claims(claims: list[Claim], sources: list[tuple[str, str]],
     if (not sources or any(not t.strip() for _, t in sources)
             or sum(len(t.encode("utf-8")) for _, t in sources) > MAX_SOURCE_BYTES):
         raise VerifyError(f"source input exceeds local budget ({MAX_SOURCE_BYTES} bytes) or is empty")
-    if not os.environ.get("TYPESAFE_API_KEY"):
-        raise VerifyError("TYPESAFE_API_KEY not set (get a key at console.typesafe.ai)")
-    try:
-        from typesafe_sdk import TypeSafeClient
-    except ImportError as e:  # pragma: no cover
-        raise VerifyError("typesafe-sdk not installed (pip install typesafe-sdk)") from e
-
-    verdicts: list[Verdict] = []
-    usage = {"input_tokens": 0, "output_tokens": 0}
-    model = MODEL
     segments: list[Segment] = []
     for name, text in sources:
         segments.extend(split_segments(text, name, start_index=len(segments) + 1))
-    by_id = {s.id: s for s in segments}
     cands = {c.id: evidence_candidates(c.text, segments) for c in claims}
-    cand_ids = {c.id: {s.id for s in cands[c.id]} for c in claims}
-    last_size = 0
+    batches = []
+    for start in range(0, len(claims), BATCH):
+        chunk = claims[start:start + BATCH]
+        ids = {s.id for c in chunk for s in cands[c.id]}
+        state = build_state(chunk, sources, [s for s in segments if s.id in ids])
+        questions = build_questions(chunk, cands)
+        size = len(json.dumps(state).encode()) + len(json.dumps(questions).encode())
+        if size > MAX_REQUEST_BYTES:
+            raise VerifyError("request exceeds local safety budget; split inputs")
+        batches.append({"id": f"b{start // BATCH + 1}", "model": MODEL,
+                        "state": state, "questions": questions})
+    return PreparedVerification(claims, sources, threshold, batches, cands)
+
+
+def finalize_verification(prepared: PreparedVerification, responses: list[dict]) -> VerifyResult:
+    """Validate canonical transport responses and apply local verification rules."""
     try:
-        with TypeSafeClient(model=MODEL) as client:
-            for start in range(0, len(claims), BATCH):
-                chunk = claims[start:start + BATCH]
-                # A claim can only cite the spans it was offered, so only those need
-                # their full text in `state`. `sources` still carries the whole
-                # document, so verdict recall is untouched — this is pure payload.
-                offered = [s for s in segments
-                           if s.id in set().union(*(cand_ids[c.id] for c in chunk))]
-                state = build_state(chunk, sources, offered)
-                questions = build_questions(chunk, cands)
-                last_size = len(json.dumps(state).encode()) + len(json.dumps(questions).encode())
-                if last_size > MAX_REQUEST_BYTES:
-                    raise VerifyError("request exceeds local safety budget; split inputs")
-                resp = client.system_one(state=state, questions=questions)
-                model = resp.model
-                if resp.usage:
-                    usage["input_tokens"] = (usage["input_tokens"] or 0) + (resp.usage.input_tokens or 0)
-                    usage["output_tokens"] = (usage["output_tokens"] or 0) + (resp.usage.output_tokens or 0)
-                for c in chunk:
-                    noul = resp.nouls[f"{c.id}_checkable"].noul
-                    details_p = resp.nouls[f"{c.id}_details"].noul
-                    ans = resp.choices[f"{c.id}_verdict"]
-                    validate_judgment(noul, details_p, ans.choice, ans.probabilities, ans.confidence)
-                    verdict = map_verdict(
-                        c, noul, ans.choice, ans.probabilities,
-                        min(ans.confidence, ans.probabilities[ans.choice]), threshold
-                    )
-                    missing = missing_numbers(c.text, [t for _, t in sources])
-                    verdict = apply_safeguards(verdict, details_p, missing)
-                    chosen = resp.choices[f"{c.id}_evidence"].choice
-                    # require_evidence last: a PASS/FAIL with no span becomes REVIEW
-                    allowed = {sid: by_id[sid] for sid in cand_ids[c.id]}
-                    verdicts.append(require_compound_evidence(
-                        require_evidence(attach_evidence(verdict, allowed, chosen))
-                    ))
-    except VerifyError:
-        raise
-    except Exception as e:  # SDK error hierarchy; keep CLI free of SDK imports
-        # Largest request we built, so an oversized-source failure is diagnosable
-        # rather than opaque. Rough token proxy only — not a guard.
-        raise VerifyError(
-            f"Jev call failed ({type(e).__name__}; last request ~{last_size // 4} tokens; "
-            "split long sources or shorten the draft)"
-        ) from e
-    return VerifyResult(verdicts=verdicts, model=model, usage=usage)
+        if not isinstance(responses, list) or len(responses) != len(prepared.batches):
+            raise VerifyError("missing or extra judge batches")
+        indexed = {r["id"]: r for r in responses}
+        if set(indexed) != {b["id"] for b in prepared.batches}:
+            raise VerifyError("missing or duplicate judge batch ids")
+        verdicts: list[Verdict] = []
+        usage = {"input_tokens": 0, "output_tokens": 0}
+        for batch in prepared.batches:
+            resp = indexed[batch["id"]]
+            if resp["model"] != MODEL:
+                raise VerifyError("judge model mismatch; recalibration required")
+            answers = resp["answers"]
+            if not isinstance(answers, dict) or set(answers) != set(batch["questions"]):
+                raise VerifyError("missing or extra judge answers")
+            counts = resp.get("usage") or {}
+            for k in usage:
+                n = counts.get(k)
+                if n is not None:
+                    if type(n) is not int or n < 0:
+                        raise VerifyError("invalid judge token usage")
+                    usage[k] += n
+            for c in prepared.claims:
+                if f"{c.id}_checkable" not in batch["questions"]:
+                    continue
+                noul = answers[f"{c.id}_checkable"]["noul"]
+                details_p = answers[f"{c.id}_details"]["noul"]
+                ans = answers[f"{c.id}_verdict"]
+                choice, probabilities, confidence = ans["choice"], ans["probabilities"], ans["confidence"]
+                validate_judgment(noul, details_p, choice, probabilities, confidence)
+                verdict = map_verdict(c, noul, choice, probabilities,
+                                      min(confidence, probabilities[choice]), prepared.threshold)
+                missing = missing_numbers(c.text, [t for _, t in prepared.sources])
+                verdict = apply_safeguards(verdict, details_p, missing)
+                chosen = answers[f"{c.id}_evidence"]["choice"]
+                if not isinstance(chosen, str):
+                    raise VerifyError("invalid evidence choice")
+                allowed = {s.id: s for s in prepared.candidates[c.id]}
+                verdicts.append(require_compound_evidence(
+                    require_evidence(attach_evidence(verdict, allowed, chosen))
+                ))
+    except (TypeError, KeyError, AttributeError, ValueError, OverflowError) as e:
+        raise VerifyError("malformed judge response") from e
+    return VerifyResult(verdicts, MODEL, usage)
+
+
+def verify_claims(claims: list[Claim], sources: list[tuple[str, str]],
+                  threshold: float = DEFAULT_THRESHOLD) -> VerifyResult:
+    """Backward-compatible standalone SDK verification."""
+    from sooth.transport import direct_judge
+
+    prepared = prepare_verification(claims, sources, threshold)
+    return finalize_verification(prepared, direct_judge(prepared.batches))
