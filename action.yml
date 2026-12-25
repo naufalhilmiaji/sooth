@@ -61,10 +61,7 @@ runs:
       run: |
         version=$(python -c "import os,tomllib; print(tomllib.load(open(os.path.join(os.environ['ACTION_PATH'], 'pyproject.toml'), 'rb'))['project']['version'])")
         echo "sooth version from action metadata: $version"
-        python -m pip install --quiet "sooth==$version" || {
-          echo "::warning::sooth $version is not on PyPI yet — falling back to the latest release"
-          python -m pip install --quiet sooth
-        }
+        python -m pip install --quiet "sooth==$version"
 
     # Requires TYPESAFE_API_KEY in the step environment (see the README).
     - name: Verify draft

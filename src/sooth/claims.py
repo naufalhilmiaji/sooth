@@ -10,7 +10,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
 _BOLD_ONLY = re.compile(r"^\*\*[^*]+\*\*:?\s*$")  # **Label** or **Label:** — heading, not a claim
-_MIN_WORDS = 4
+_MIN_WORDS = 2
 _HAS_DIGIT = re.compile(r"\d")
 
 
@@ -33,17 +33,20 @@ class Segment:
 def _scan(text: str) -> tuple[list[tuple[int, str]], list[str]]:
     """(kept, dropped) sentences — shared by claim and segment splitting.
 
-    A sentence is dropped only when it is not claim-shaped: a question, or a fragment
-    with no number in it. Short sentences that carry a digit are kept — `It cost $2M.`
-    is three words and a claim, and dropping it would hide a checkable statement.
+    Keep multiword assertions, including short facts; let the judge decide checkability.
+    Headings, questions and single-word nonnumeric fragments are reported as skipped.
     """
     kept: list[tuple[int, str]] = []
     dropped: list[str] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
         if _HEADING.match(raw):
+            dropped.append(raw.strip())
             continue
         line = _BULLET.sub("", raw).strip()
-        if not line or _BOLD_ONLY.match(line):
+        if not line:
+            continue
+        if _BOLD_ONLY.match(line):
+            dropped.append(line)
             continue
         line = line.replace("**", "")
         for sentence in _SENTENCE_SPLIT.split(line):

@@ -51,7 +51,7 @@ got="$(args_only)"
 want="--format md --source policy.md --text draft.md --confidence 0.75 "
 [ "$got" = "$want" ] || fail "single source argv: got [$got] want [$want]"
 case "$(argv_full)" in
-  *"--log $tmp/sooth-report.jsonl -o $tmp/sooth-report.md"*) : ;;
+  *"--log $tmp/sooth-"*"/sooth-report.jsonl -o $tmp/sooth-"*"/sooth-report.md"*) : ;;
   *) fail "report and log go to RUNNER_TEMP: [$(argv_full)]" ;;
 esac
 
@@ -143,4 +143,11 @@ case "$full" in
   *) fail "injection argv: got [$full]" ;;
 esac
 
-echo "ok — action.sh arg wiring, outputs, fail-on policy (11 checks)"
+# A failed verification cannot be hidden by fail-on=never or a stale report.
+export SOOTH_FAIL_ON="never"
+export FAKE_STATUS=3
+bash "$here/../action.sh" >/dev/null 2>&1
+status=$?
+[ "$status" -eq 3 ] || fail "failed verification was masked: got $status"
+unset SOOTH_FAIL_ON
+echo "ok — action.sh arg wiring, outputs, fail-on policy (12 checks)"

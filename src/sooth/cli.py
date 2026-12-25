@@ -18,7 +18,7 @@ from sooth.report import (
     render_plain,
     verdicts_from_record,
 )
-from sooth.verify import DEFAULT_THRESHOLD, VerifyError, verify_claims
+from sooth.verify import DEFAULT_THRESHOLD, MAX_SOURCE_BYTES, VerifyError, validate_threshold, verify_claims
 
 # Bundled recorded runs for `sooth demo` — no API key needed. Keys are --case values.
 DEMO_CASES = {
@@ -30,11 +30,25 @@ DEFAULT_CASE = "en"
 RENDERERS = {"md": render_markdown, "plain": render_plain, "json": render_json}
 
 
+class UsageParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(3, f"error: {message}\n")
+
+
+def read_text(path: str) -> str:
+    with Path(path).open("rb") as fh:
+        raw = fh.read(MAX_SOURCE_BYTES + 1)
+    if len(raw) > MAX_SOURCE_BYTES:
+        raise VerifyError("input exceeds local safety budget")
+    return raw.decode("utf-8")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(
+    p = UsageParser(
         prog="sooth",
         description="Verify AI-generated text against source material. "
-                    "Each claim gets PASS / FAIL / REVIEW with calibrated probabilities.",
+                    "Each claim gets PASS / FAIL / REVIEW with judge probabilities.",
     )
     p.add_argument("command", nargs="?", choices=["demo"],
                    help="replay a bundled recorded run (no API key needed)")
@@ -64,21 +78,41 @@ def run_demo(case: str, fmt: str) -> int:
         file=sys.stderr,
     )
     verdicts = verdicts_from_record(record)
-    print(RENDERERS[fmt](verdicts, threshold=record["threshold"]), end="")
+    if fmt == "json":
+        print(render_json(verdicts, record["threshold"], model=record["model"],
+                          replay=True), end="")
+    else:
+        print(RENDERERS[fmt](verdicts, threshold=record["threshold"]), end="")
     return exit_code(verdicts)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    try:
+        validate_threshold(args.confidence)
+    except VerifyError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
     if args.command == "demo":
         return run_demo(args.case, args.format)
     if not args.source or not args.text:
         print("error: --source and --text are required (or try: sooth demo)", file=sys.stderr)
         return 3
     try:
-        sources = [(path, Path(path).read_text(encoding="utf-8")) for path in args.source]
-        draft = Path(args.text).read_text(encoding="utf-8")
-    except OSError as e:
+        inputs = {Path(path).resolve() for path in [*args.source, args.text]}
+        outputs = [Path(path).resolve() for path in (args.output, args.log) if path]
+        if inputs.intersection(outputs) or len(set(outputs)) != len(outputs):
+            raise VerifyError("output/log must not overwrite input or each other")
+        sources = []
+        total = 0
+        for path in args.source:
+            source = read_text(path)
+            total += len(source.encode("utf-8"))
+            if total > MAX_SOURCE_BYTES:
+                raise VerifyError("combined source input exceeds local safety budget")
+            sources.append((path, source))
+        draft = read_text(args.text)
+    except (OSError, UnicodeError, VerifyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 3
     if not draft.strip():
@@ -96,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     if skipped:
         # Never let a sentence vanish without a word about it.
         print(f"note: {len(skipped)} sentence(s) skipped as non-claims "
-              "(questions, or fragments without a number)", file=sys.stderr)
+              "(headings, questions, or single-word fragments)", file=sys.stderr)
 
     try:
         result = verify_claims(claims, sources, threshold=args.confidence)
@@ -104,18 +138,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 3
 
-    report = RENDERERS[args.format](result.verdicts, threshold=args.confidence)
-    if args.output:
-        Path(args.output).write_text(report, encoding="utf-8")
-    else:
-        print(report, end="")
-
-    if args.log:
-        record = log_record(result, threshold=args.confidence,
-                            sources=[path for path, _ in sources], draft=args.text)
-        record["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
-        with Path(args.log).open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+    try:
+        if args.format == "json":
+            report = render_json(result.verdicts, args.confidence, model=result.model,
+                                 skipped=skipped)
+        else:
+            report = RENDERERS[args.format](result.verdicts, threshold=args.confidence)
+        # Emit stdout last, so an output/log failure cannot look like a complete JSON run.
+        if args.log:
+            record = log_record(result, threshold=args.confidence,
+                                sources=[path for path, _ in sources], draft=args.text)
+            record["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
+            with Path(args.log).open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, allow_nan=False) + "\n")
+        if args.output:
+            Path(args.output).write_text(report, encoding="utf-8")
+        else:
+            print(report, end="")
+    except (OSError, UnicodeError, ValueError) as e:
+        print(f"error: report/log write failed ({type(e).__name__})", file=sys.stderr)
+        return 3
 
     return exit_code(result.verdicts)
 

@@ -4,6 +4,15 @@ All notable changes to Sooth. Format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+- Retain short factual-looking statements and include skipped passages in JSON coverage.
+- Prevent decimal/separator collisions, validate thresholds and judge responses, and restrict
+  evidence to offered IDs; conservatively review compound PASS with incomplete single-span evidence.
+- Separate claim text from judge instructions; redact SDK error details and bound local payloads.
+- Add schema 1.1 metadata without removing the existing JSON keys; distinguish replay from live.
+- Return exit 3 for invalid arguments and I/O failures. Isolate GitHub Action outputs per run and
+  remove silent fallback to unpinned package versions.
+- Historical calibration is not a measurement of this changed pipeline; rerun live before release.
+
 ## [0.4.0] — 2026-10-01
 
 Roadmap Phases 1–2 — traceable verdicts, and evidence retrieval that finds the span it judges against.
